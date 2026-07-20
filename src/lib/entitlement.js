@@ -1,6 +1,8 @@
 import { getDb } from '@/lib/mongodb';
-import { PURCHASE_MANAGER_CONTRACT_ID, STELLAR_RPC_URL } from '@/lib/config/chain';
+import { PURCHASE_MANAGER_CONTRACT_ID } from '@/lib/config/chain';
 import { isCompletedPurchaseStatus, normalizeBuyerAddress } from '@/lib/purchases/access';
+import { getRpcClient } from '@/lib/stellar/rpcClient';
+import logger from '@/lib/logger';
 
 async function getCachedEntitlement(db, materialId, buyerAddress) {
   return db.collection('entitlement_cache').findOne({
@@ -22,38 +24,28 @@ async function setCachedEntitlement(db, materialId, buyerAddress, active, source
       },
       $setOnInsert: { createdAt: new Date() },
     },
-    { upsert: true }
+    { upsert: true },
   );
 }
 
 async function checkChainEntitlement(materialId, buyerAddress) {
-  if (!PURCHASE_MANAGER_CONTRACT_ID || !STELLAR_RPC_URL) return null;
+  if (!PURCHASE_MANAGER_CONTRACT_ID) return null;
 
   try {
-    const body = {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'simulateTransaction',
-      params: {
-        transaction: buildHasEntitlementXdr(materialId, buyerAddress),
-      },
-    };
+    const client = getRpcClient();
+    const res = await client.rpcCall('simulateTransaction', {
+      transaction: buildHasEntitlementXdr(materialId, buyerAddress),
+    }, { kind: 'rpc' });
 
-    const res = await fetch(STELLAR_RPC_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(8_000),
-    });
+    if (res.data?.error) return null;
+    if (res.data?.result?.error) return null;
 
-    const payload = await res.json();
-    if (payload.error) return null;
-
-    const retval = payload.result?.results?.[0]?.xdr;
+    const retval = res.data?.result?.results?.[0]?.xdr;
     if (!retval) return null;
 
     return decodeBoolean(retval);
-  } catch {
+  } catch (err) {
+    logger.warn({ err: err.message, materialId }, 'Chain entitlement check failed');
     return null;
   }
 }
@@ -66,20 +58,6 @@ function decodeBoolean(xdrBase64) {
   return xdrBase64.includes('AAAE') || xdrBase64.includes('true');
 }
 
-/**
- * Create an entitlement record for a buyer after a successful purchase.
- * Writes to the entitlement_cache collection for fast subsequent lookups.
- *
- * @param {object} db - MongoDB database instance (optional; will be fetched if omitted)
- * @param {string} materialId - The material identifier
- * @param {string} buyerAddress - The buyer's Stellar public key
- * @param {object} [purchaseData] - Optional purchase metadata to store
- * @param {string} [purchaseData.purchaseId] - The purchase record ID
- * @param {string} [purchaseData.transactionHash] - On-chain transaction hash
- * @param {string} [purchaseData.amount] - Purchase amount
- * @param {string} [purchaseData.asset] - Payment asset code
- * @returns {Promise<{success: boolean, source: string}>}
- */
 export async function createEntitlement(materialId, buyerAddress, purchaseData = {}) {
   if (!materialId || !buyerAddress) {
     return { success: false, source: 'invalid-params' };
@@ -106,19 +84,12 @@ export async function createEntitlement(materialId, buyerAddress, purchaseData =
   await db.collection('entitlement_cache').updateOne(
     { materialId, buyerAddress: normalised },
     { $set: entry },
-    { upsert: true, session }
+    { upsert: true, session },
   );
 
   return { success: true, source: 'purchase-api' };
 }
 
-/**
- * Revoke (deactivate) an entitlement.
- *
- * @param {string} materialId - The material identifier
- * @param {string} buyerAddress - The buyer's wallet address
- * @returns {Promise<{success: boolean}>}
- */
 export async function revokeEntitlement(materialId, buyerAddress) {
   if (!materialId || !buyerAddress) {
     return { success: false };
@@ -141,7 +112,7 @@ export async function revokeEntitlement(materialId, buyerAddress) {
         createdAt: new Date(),
       },
     },
-    { upsert: true }
+    { upsert: true },
   );
 
   return { success: true };
@@ -192,24 +163,20 @@ export function requireEntitlement(handler, getMaterialId) {
       const { NextResponse } = await import('next/server');
       return NextResponse.json(
         { error: 'Missing buyerAddress or materialId' },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
-    const { hasAccess, source } = await verifyEntitlement(
-      materialId,
-      buyerAddress
-    );
+    const { hasAccess, source } = await verifyEntitlement(materialId, buyerAddress);
 
     if (!hasAccess) {
       const { NextResponse } = await import('next/server');
       return NextResponse.json(
         {
           error: 'Unlicensed Access',
-          detail:
-            'You do not hold an active entitlement for this material. Please purchase it first.',
+          detail: 'You do not hold an active entitlement for this material. Please purchase it first.',
         },
-        { status: 403 }
+        { status: 403 },
       );
     }
 
