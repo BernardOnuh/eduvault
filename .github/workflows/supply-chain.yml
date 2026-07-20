@@ -1,0 +1,129 @@
+name: Supply Chain
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    paths:
+      - "package.json"
+      - "package-lock.json"
+      - "soroban/**"
+      - ".github/workflows/supply-chain.yml"
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  sbom:
+    name: Generate SBOMs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - run: npm ci --ignore-scripts
+
+      - name: Generate CycloneDX SBOM (JavaScript)
+        uses: anchore/sbom-action@331c5c00fceadc3d4f7f7b7f5ac9a3b2af130e56 # v0.18.0
+        with:
+          path: ./
+          artifact-name: sbom-js.spdx.json
+          output-file: ./sbom-js.spdx.json
+          format: spdx-json
+
+      - name: Generate CycloneDX SBOM (WASM artifacts)
+        uses: anchore/sbom-action@331c5c00fceadc3d4f7f7b7f5ac9a3b2af130e56 # v0.18.0
+        with:
+          path: ./soroban/target/
+          artifact-name: sbom-wasm.spdx.json
+          output-file: ./sbom-wasm.spdx.json
+          format: spdx-json
+
+      - name: Attest SBOM (JavaScript)
+        uses: actions/attest-sbom@1a2a72c99d3a8d85072ec871dea10e6abeb77eca # v1
+        with:
+          subject-path: .next
+          sbom-path: ./sbom-js.spdx.json
+
+      - name: Attest SBOM (WASM)
+        uses: actions/attest-sbom@1a2a72c99d3a8d85072ec871dea10e6abeb77eca # v1
+        with:
+          subject-path: soroban/target/wasm32v1-none/release/*.wasm
+          sbom-path: ./sbom-wasm.spdx.json
+
+  provenance:
+    name: Signed Build Provenance
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    needs: sbom
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      attestations: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - run: npm ci
+      - run: npm run build --if-present
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@c1fd0c8e8f2a04e2aadbeabfcc95fad48c4485e7 # v1
+        with:
+          subject-path: |
+            .next/**
+            soroban/target/wasm32v1-none/release/*.wasm
+
+  clean-room:
+    name: Clean-Room Rebuild (WASM Determinism)
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          targets: wasm32v1-none
+
+      - name: Cache Rust artifacts (clean-room uses its own cache key)
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: soroban -> soroban/target
+          key: clean-room
+
+      - name: Build Soroban contracts from scratch
+        working-directory: soroban
+        run: cargo build --target wasm32v1-none --release
+
+      - name: Hash WASM outputs
+        id: hash
+        working-directory: soroban
+        run: |
+          mkdir -p /tmp/wasm-hashes
+          for f in target/wasm32v1-none/release/*.wasm; do
+            base=$(basename "$f")
+            sha256sum "$f" | tee "/tmp/wasm-hashes/${base}.sha256"
+          done
+
+      - name: Upload WASM hashes as CI artifact
+        uses: actions/upload-artifact@4bfc3c0850e517e1e5ca6dcee5f8dda6e4d7c63d # v4
+        with:
+          name: wasm-hashes
+          path: /tmp/wasm-hashes/

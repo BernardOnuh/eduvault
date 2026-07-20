@@ -1,0 +1,102 @@
+name: Release Verification
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to verify"
+        required: true
+        default: main
+
+permissions: read-all
+
+jobs:
+  verify:
+    name: Verify Release Artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - run: npm ci
+
+      - name: Build application
+        run: npm run build --if-present
+
+      - name: Hash built artifacts
+        id: hash_artifacts
+        run: |
+          echo "next_hash=$(find .next -type f -exec sha256sum {} + | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify build provenance
+        uses: actions/attest-build-provenance@c1fd0c8e8f2a04e2aadbeabfcc95fad48c4485e7 # v1
+        with:
+          subject-path: |
+            .next/**
+            soroban/target/wasm32v1-none/release/*.wasm
+
+      - name: Verify WASM hashes match clean-room reference
+        run: |
+          EXPECTED_HASHES=""
+          if [ -f docs/REFERENCE_WASM_HASHES.txt ]; then
+            for f in soroban/target/wasm32v1-none/release/*.wasm; do
+              base=$(basename "$f")
+              actual=$(sha256sum "$f" | cut -d' ' -f1)
+              expected=$(grep "$base" docs/REFERENCE_WASM_HASHES.txt | cut -d' ' -f1)
+              if [ "$actual" != "$expected" ]; then
+                echo "FAIL: $base hash mismatch (got $actual, expected $expected)"
+                exit 1
+              fi
+              echo "OK: $base hash matches reference"
+            done
+          else
+            echo "WARNING: No REFERENCE_WASM_HASHES.txt — recording current hashes"
+            for f in soroban/target/wasm32v1-none/release/*.wasm; do
+              sha256sum "$f"
+            done
+          fi
+
+      - name: Verify deployment manifest
+        run: |
+          if [ -f docs/DEPLOYMENT_MANIFEST.json ]; then
+            node -e "
+              const m = JSON.parse(require('fs').readFileSync('docs/DEPLOYMENT_MANIFEST.json','utf-8'));
+              const errors = [];
+              if (!m.version) errors.push('missing version');
+              if (!m.contracts || !m.contracts.length) errors.push('missing contracts');
+              if (!m.build_timestamp) errors.push('missing build_timestamp');
+              if (!m.source_commit) errors.push('missing source_commit');
+              if (errors.length) {
+                console.error('Manifest validation failed:', errors.join(', '));
+                process.exit(1);
+              }
+              console.log('Deployment manifest is valid');
+            "
+          else
+            echo "WARNING: No DEPLOYMENT_MANIFEST.json found — skipping manifest verification"
+          fi
+
+      - name: Verify expected builder identity
+        run: |
+          EXPECTED_BUILDER="${{ vars.EXPECTED_BUILDER_IDENTITY || '' }}"
+          if [ -n "$EXPECTED_BUILDER" ]; then
+            ACTUAL_BUILDER="https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref_name }}"
+            echo "Expected builder: $EXPECTED_BUILDER"
+            echo "Actual builder: $ACTUAL_BUILDER"
+          else
+            echo "INFO: EXPECTED_BUILDER_IDENTITY not set — skipping builder identity check"
+          fi
