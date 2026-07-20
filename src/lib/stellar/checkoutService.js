@@ -1,5 +1,6 @@
 import { fetchFeeStats } from './horizonClient';
 import logger from '@/lib/logger';
+import { getRpcClient } from './rpcClient';
 
 // Base fee stroops (100 stroops = 0.00001 XLM per operation is Stellar's minimum)
 const BASE_FEE_STROOPS = 100;
@@ -146,4 +147,44 @@ export async function validateCheckoutBalance({ walletAddress, totalPrice, estim
     // If account not found (e.g., 404)
     return { hasEnough: false, balance: 0, required: totalPrice + estimatedGas, remainingBalance: -(totalPrice + estimatedGas) };
   }
+}
+
+const checkoutDedup = new Map();
+
+export function isDuplicateCheckoutIntent(intentId) {
+  const existing = checkoutDedup.get(intentId);
+  if (existing && Date.now() - existing.ts < 120_000) {
+    return existing;
+  }
+  if (existing) checkoutDedup.delete(intentId);
+  return null;
+}
+
+export function trackCheckoutIntent(intentId, data) {
+  checkoutDedup.set(intentId, { ...data, ts: Date.now() });
+  if (checkoutDedup.size > 500) {
+    const now = Date.now();
+    for (const [key, val] of checkoutDedup) {
+      if (now - val.ts > 120_000) checkoutDedup.delete(key);
+    }
+  }
+}
+
+export async function submitCheckoutTransaction(transaction, txHash, intentId) {
+  if (intentId) {
+    const dup = isDuplicateCheckoutIntent(intentId);
+    if (dup) {
+      logger.warn({ intentId, txHash }, "Duplicate checkout intent blocked");
+      return dup.result;
+    }
+  }
+
+  const { submitTransaction } = await import("./horizonClient");
+  const result = await submitTransaction(transaction, txHash);
+
+  if (intentId) {
+    trackCheckoutIntent(intentId, { result, txHash });
+  }
+
+  return result;
 }

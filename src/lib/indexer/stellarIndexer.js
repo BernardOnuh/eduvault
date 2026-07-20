@@ -1,6 +1,7 @@
 import { COLLECTIONS } from "../backend/schemaContracts.js";
 import { incrementCounter, setGauge } from "../telemetry/metrics.js";
 import { logger } from "../logger.js";
+import { getRpcClient } from "../stellar/rpcClient.js";
 
 function duplicateKey(error) {
   return error?.code === 11000;
@@ -224,28 +225,20 @@ export function createJsonRpcEventSource({ rpcUrl, contractId, fetchImpl = fetch
 
   return {
     async getEvents({ cursor, limit }) {
-      const response = await fetchImpl(rpcUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getEvents",
-          params: {
-            filters: contractIds.length > 0 ? [{ contractIds }] : [],
-            pagination: { cursor, limit },
-          },
-        }),
-      });
-      const payload = await response.json();
-      if (payload.error) {
-        throw new Error(payload.error.message || "Stellar RPC getEvents failed");
+      const client = getRpcClient();
+      const res = await client.rpcCall("getEvents", {
+        filters: contractIds.length > 0 ? [{ contractIds }] : [],
+        pagination: { cursor, limit },
+      }, { kind: "rpc" });
+
+      if (res.data?.error) {
+        throw new Error(res.data.error.message || "Stellar RPC getEvents failed");
       }
 
       return {
-        events: payload.result?.events || [],
-        nextCursor: payload.result?.cursor || null,
-        lastLedger: payload.result?.latestLedger || null,
+        events: res.data?.result?.events || [],
+        nextCursor: res.data?.result?.cursor || null,
+        lastLedger: res.data?.result?.latestLedger || null,
       };
     },
   };
