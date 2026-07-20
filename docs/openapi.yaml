@@ -5,8 +5,45 @@ info:
   version: "1.0.0"
   description: |
     REST API for the EduVault decentralised learning-material marketplace.
-    All write endpoints require a valid `auth_token` cookie issued by the
-    `/api/auth` login flow (HS256 JWT signed with `JWT_SECRET`).
+
+    ## Authentication
+    Most endpoints require a valid `auth_token` cookie (HS256 JWT signed with
+    `JWT_SECRET`). Obtain one via `POST /api/auth/verify` after a Stellar
+    wallet challenge (see `/api/auth/challenge`).
+
+    ## Idempotency
+    Write endpoints accept an optional `Idempotency-Key` header (UUID v4).
+    When provided, duplicate requests within the idempotency window (default
+    1 hour) return the original response without side effects.
+
+    ## Pagination
+    List endpoints use cursor-based pagination (`cursor` + `limit`) or
+    page-based (`page` + `limit`).  Both patterns are documented inline.
+
+    ## Deprecation
+    Deprecated endpoints respond with `Sunset: <HTTP-date>` and
+    `Deprecation: true` headers.  See the Sunset header for end-of-life.
+
+    ## Errors
+    All error responses follow RFC 7807 Problem Details:
+    ```json
+    {
+      "type": "https://api.eduvault.app/problems/validation-error",
+      "title": "Validation Error",
+      "status": 422,
+      "detail": "Request body failed schema validation",
+      "code": "SCHEMA_VALIDATION_FAILED",
+      "errors": [
+        { "path": "$.title", "message": "Must be at least 1 character" }
+      ]
+    }
+    ```
+
+  contact:
+    name: EduVault Support
+    url: https://eduvault.app/support
+  license:
+    name: MIT
 
 servers:
   - url: "http://localhost:3000"
@@ -14,22 +51,229 @@ servers:
   - url: "https://eduvault.vercel.app"
     description: Production (Vercel)
 
+tags:
+  - name: Auth
+    description: Stellar wallet authentication
+  - name: Materials
+    description: Material CRUD for authenticated creators
+  - name: Market
+    description: Public material browsing
+  - name: Upload
+    description: File upload to IPFS/Pinata
+  - name: Purchase
+    description: Purchase recording and history
+  - name: Checkout
+    description: Checkout flow with tax, discount, trustline verification
+  - name: Entitlements
+    description: Download entitlement verification
+  - name: Download
+    description: Material file download
+  - name: Profile
+    description: User profile management
+  - name: Collections
+    description: Material collections
+  - name: Creator
+    description: Creator dashboard, analytics, exports
+  - name: Reviews
+    description: Material reviews and reporting
+  - name: Progress
+    description: Learning progress tracking
+  - name: Admin
+    description: Admin operations (refunds, user mgmt, verification, disputes)
+  - name: Health
+    description: Service health checks
+  - name: Subjects
+    description: Taxonomy subjects
+  - name: Workflows
+    description: Blockchain workflow status
+  - name: Verification
+    description: Student/institution verification
+  - name: Saved Materials
+    description: Bookmarked materials
+  - name: Purchased Materials
+    description: Purchased material access
+  - name: Indexer
+    description: On-chain indexer status
+
 components:
   securitySchemes:
     cookieAuth:
       type: apiKey
       in: cookie
       name: auth_token
+      description: HS256 JWT issued by POST /api/auth/verify
+
+  headers:
+    IdempotencyKey:
+      schema:
+        type: string
+        format: uuid
+      description: |
+        UUID v4 that uniquely identifies this request.  Subsequent requests
+        with the same key within the idempotency window (1 hour) are
+        idempotent — the server returns the original response.
+    Deprecation:
+      schema:
+        type: boolean
+        enum: [true]
+      description: Indicates the endpoint is deprecated.
+    Sunset:
+      schema:
+        type: string
+        format: date-time
+      description: The date after which the endpoint will be removed.
+    XCorrelationId:
+      schema:
+        type: string
+        format: uuid
+      description: Correlation ID propagated across service boundaries.
 
   schemas:
-    Error:
+    # ── Primitives ──────────────────────────────────────────────
+    ProblemDetail:
+      type: object
+      description: RFC 7807 problem detail
+      properties:
+        type:
+          type: string
+          format: uri
+          example: "https://api.eduvault.app/problems/validation-error"
+        title:
+          type: string
+          example: "Validation Error"
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+          example: "Request body failed schema validation"
+        code:
+          type: string
+          example: "SCHEMA_VALIDATION_FAILED"
+        instance:
+          type: string
+          format: uri
+          example: "https://api.eduvault.app/api/materials"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/FieldError"
+      required: [type, title, status]
+
+    FieldError:
       type: object
       properties:
-        error:
+        path:
           type: string
-        details:
-          type: object
-      required: [error]
+          example: "$.title"
+        message:
+          type: string
+          example: "Must be at least 1 character"
+      required: [path, message]
+
+    Pagination:
+      type: object
+      description: Standard pagination metadata
+      properties:
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+        total:
+          type: integer
+          example: 142
+        totalPages:
+          type: integer
+          example: 8
+        hasMore:
+          type: boolean
+          example: true
+      required: [page, limit, total, totalPages, hasMore]
+
+    CursorPagination:
+      type: object
+      description: Cursor-based pagination metadata
+      properties:
+        items:
+          type: array
+          description: Array of items for the current page
+        nextCursor:
+          type: string
+          nullable: true
+          description: Opaque cursor for the next page (null = last page)
+          example: "507f1f77bcf86cd799439011"
+        limit:
+          type: integer
+          example: 20
+      required: [items, nextCursor, limit]
+
+    # ── Auth ────────────────────────────────────────────────────
+    AuthChallengeRequest:
+      type: object
+      properties:
+        address:
+          type: string
+          description: Stellar public key (G…)
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+      required: [address]
+
+    AuthChallengeResponse:
+      type: object
+      properties:
+        nonce:
+          type: string
+          example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        message:
+          type: string
+          example: "Sign this message to authenticate with EduVault: a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        expiresAt:
+          type: string
+          format: date-time
+      required: [nonce, message, expiresAt]
+
+    AuthVerifyRequest:
+      type: object
+      properties:
+        address:
+          type: string
+          description: Stellar public key
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+        nonce:
+          type: string
+          example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        signedTransactionXdr:
+          type: string
+          example: "AAAAAA…"
+      required: [address, nonce, signedTransactionXdr]
+
+    AuthVerifyResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        user:
+          $ref: "#/components/schemas/UserProfile"
+          nullable: true
+        isNewUser:
+          type: boolean
+          example: false
+      required: [success, user, isNewUser]
+
+    # ── Materials ──────────────────────────────────────────────
+    MaterialId:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        materialId:
+          type: string
+          description: MongoDB ObjectId of the created material
+          example: "507f1f77bcf86cd799439011"
+      required: [success, materialId]
 
     Material:
       type: object
@@ -37,32 +281,81 @@ components:
         _id:
           type: string
           description: MongoDB ObjectId
-        title:
-          type: string
-        description:
-          type: string
-        price:
-          type: number
-          format: float
-        category:
-          type: string
-        tags:
-          type: array
-          items:
-            type: string
-        fileUrl:
-          type: string
-          format: uri
+          example: "507f1f77bcf86cd799439011"
         userAddress:
           type: string
           description: Stellar public key of the uploader
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+        title:
+          type: string
+          example: "Introduction to Stellar Smart Contracts"
+        description:
+          type: string
+          example: "A comprehensive guide to writing Soroban contracts"
+        shortSummary:
+          type: string
+          example: "Learn Soroban from scratch"
+        price:
+          type: number
+          format: float
+          example: 29.99
+        usageRights:
+          type: string
+          example: "Standard License (download only)"
+        visibility:
+          type: string
+          enum: [private, public, unlisted]
+          example: "public"
+        category:
+          type: string
+          example: "computer-science"
+        subject:
+          type: string
+          example: "blockchain"
+        level:
+          type: string
+          example: "advanced"
+        coverImageUrl:
+          type: string
+          format: uri
+          nullable: true
+        thumbnailUrl:
+          type: string
+          format: uri
+          nullable: true
+        learningOutcomes:
+          type: array
+          items:
+            type: string
+          example: ["Understand Soroban data types", "Build a token contract"]
+        tableOfContents:
+          type: array
+          items:
+            type: string
+          example: ["Introduction", "Setup", "Contract Structure"]
+        sampleNotes:
+          type: array
+          items:
+            type: string
+        storageKey:
+          type: string
+          description: IPFS CID or storage path
+        version:
+          type: integer
+          example: 3
+        tokenId:
+          type: string
+          nullable: true
+        txHash:
+          type: string
+          nullable: true
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
-      required: [title, price]
+      required: [title, price, userAddress, visibility]
 
     MaterialInput:
       type: object
@@ -70,38 +363,152 @@ components:
         title:
           type: string
           minLength: 1
-          maxLength: 200
+          maxLength: 160
+          example: "Introduction to Stellar Smart Contracts"
         description:
           type: string
-          maxLength: 2000
+          maxLength: 5000
+          example: "A comprehensive guide to writing Soroban contracts"
+        shortSummary:
+          type: string
+          maxLength: 280
+          example: "Learn Soroban from scratch"
         price:
           type: number
-          format: float
           minimum: 0
+          example: 29.99
+        usageRights:
+          type: string
+          maxLength: 1000
+          example: "Standard License (download only)"
+        visibility:
+          type: string
+          enum: [private, public, unlisted]
+          default: private
         category:
           type: string
-        tags:
-          type: array
-          items:
-            type: string
-        fileUrl:
+          maxLength: 60
+          example: "computer-science"
+        subject:
+          type: string
+          maxLength: 60
+          example: "blockchain"
+        level:
+          type: string
+          maxLength: 60
+          example: "advanced"
+        coverImageUrl:
           type: string
           format: uri
-      required: [title, price]
+          maxLength: 2048
+        thumbnailUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+        learningOutcomes:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 180
+          example: ["Understand Soroban data types", "Build a token contract"]
+        tableOfContents:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 180
+        sampleNotes:
+          type: array
+          maxItems: 6
+          items:
+            type: string
+            maxLength: 280
+        storageKey:
+          type: string
+          maxLength: 2048
+          description: IPFS CID or storage path (required, also accepts fileUrl)
+        fileUrl:
+          type: string
+          maxLength: 2048
+          description: Alias for storageKey
+      required: [title, storageKey]
 
+    MaterialUpdateInput:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        description:
+          type: string
+          maxLength: 5000
+        price:
+          type: number
+          minimum: 0
+        usageRights:
+          type: string
+          maxLength: 1000
+        visibility:
+          type: string
+          enum: [private, public, unlisted]
+        thumbnailUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+        category:
+          type: string
+          maxLength: 60
+        subject:
+          type: string
+          maxLength: 60
+        level:
+          type: string
+          maxLength: 60
+        changeReason:
+          type: string
+          maxLength: 500
+
+    MaterialHistoryEntry:
+      type: object
+      properties:
+        _id:
+          type: string
+        materialId:
+          type: string
+        previousDoc:
+          type: object
+        update:
+          type: object
+        updatedBy:
+          type: string
+        changeReason:
+          type: string
+        source:
+          type: string
+          enum: [creator, admin, system]
+        createdAt:
+          type: string
+          format: date-time
+
+    # ── Material Import ─────────────────────────────────────────
     MaterialImportRecord:
       type: object
       properties:
         title:
           type: string
+          example: "Introduction to Stellar Smart Contracts"
         storageKey:
           type: string
+          example: "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
         description:
           type: string
         shortSummary:
           type: string
         price:
           type: number
+          example: 19.99
         visibility:
           type: string
           enum: [private, public, unlisted]
@@ -132,19 +539,42 @@ components:
           items:
             type: string
 
+    MaterialImportRequest:
+      type: object
+      properties:
+        format:
+          type: string
+          enum: [json, csv]
+        dryRun:
+          type: boolean
+          default: false
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterialImportRecord"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MaterialImportRecord"
+
     MaterialImportResponse:
       type: object
       properties:
         dryRun:
           type: boolean
+          example: true
         total:
           type: integer
+          example: 5
         valid:
           type: integer
+          example: 4
         invalid:
           type: integer
+          example: 1
         imported:
           type: integer
+          example: 0
         invalidRows:
           type: array
           items:
@@ -152,6 +582,7 @@ components:
             properties:
               row:
                 type: integer
+                example: 3
               errors:
                 type: array
                 items:
@@ -159,48 +590,391 @@ components:
                   properties:
                     field:
                       type: string
+                      example: "title"
                     message:
                       type: string
+                      example: "Title is required"
 
-    UserProfile:
+    # ── Market / Browse ─────────────────────────────────────────
+    MarketMaterial:
+      type: object
+      description: Public-safe material representation (sensitive fields stripped)
+      allOf:
+        - $ref: "#/components/schemas/Material"
+        - type: object
+          properties:
+            creator:
+              $ref: "#/components/schemas/UserProfile"
+          description: |
+            The `storageKey`, `fileUrl`, and `metadataUrl` fields are
+            omitted from market responses.
+
+    # ── Upload ──────────────────────────────────────────────────
+    UploadResponse:
       type: object
       properties:
-        _id:
+        url:
           type: string
-        walletAddress:
+          format: uri
+          description: IPFS gateway URL
+          example: "https://gateway.pinata.cloud/ipfs/QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
+        cid:
           type: string
-        displayName:
-          type: string
-        bio:
-          type: string
-        institution:
-          type: string
-        country:
-          type: string
-        payoutWalletAddress:
-          type: string
-        preferredPayoutCurrency:
-          type: string
-        payoutNotes:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
+          description: IPFS Content Identifier
+          example: "QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
+      required: [url, cid]
 
+    # ── Purchase ────────────────────────────────────────────────
     Purchase:
       type: object
       properties:
         _id:
           type: string
+          example: "507f1f77bcf86cd799439011"
         buyerAddress:
           type: string
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
         materialId:
           type: string
+          example: "507f1f77bcf86cd799439012"
         userEmail:
           type: string
+          format: email
+          example: "student@university.edu"
         status:
           type: string
           enum: [pending, confirmed, failed]
+          example: "confirmed"
+        amount:
+          type: number
+          example: 29.99
+        assetCode:
+          type: string
+          example: "USDC"
+        txHash:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [buyerAddress, materialId, status]
+
+    PurchaseRequest:
+      type: object
+      properties:
+        materialId:
+          type: string
+          description: MongoDB ObjectId of the material
+          example: "507f1f77bcf86cd799439012"
+        signedXdr:
+          type: string
+          description: Signed Stellar transaction envelope (optional for record)
+        email:
+          type: string
+          format: email
+          description: Buyer email for receipt
+          example: "student@university.edu"
+      required: [materialId]
+
+    # ── Checkout ────────────────────────────────────────────────
+    CheckoutInitiateRequest:
+      type: object
+      properties:
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+        amount:
+          type: number
+          exclusiveMinimum: 0
+          example: 29.99
+        asset:
+          oneOf:
+            - type: string
+              example: "USDC"
+            - type: object
+              properties:
+                code:
+                  type: string
+                  example: "USDC"
+                issuer:
+                  type: string
+                  example: "GA5ZSEJYB37JRC5AVCIA5MOP4RHT3Y4FW5M4D6F5KZ5D4G5X5Q5Z5Q5Z5"
+              required: [code]
+        buyerIp:
+          type: string
+          format: ipv4
+          description: For tax calculation
+          example: "203.0.113.42"
+        buyerCountry:
+          type: string
+          description: ISO 3166-1 alpha-2 country code (overrides geo-IP)
+          example: "NG"
+        discountCode:
+          type: string
+          example: "STUDENT2024"
+      required: [materialId, amount, asset]
+
+    CheckoutInitiateResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        checkoutId:
+          type: string
+          example: "chk_a1b2c3d4e5f6"
+        checkout:
+          type: object
+          properties:
+            checkoutId:
+              type: string
+            taxAmount:
+              type: number
+              example: 1.50
+            taxRateBps:
+              type: integer
+              example: 500
+            totalAmount:
+              type: number
+              example: 31.49
+            geolocation:
+              type: string
+              example: "NG"
+            expiresAt:
+              type: string
+              format: date-time
+            discountCode:
+              type: string
+              nullable: true
+            discountPercentage:
+              type: number
+              nullable: true
+            discountAmount:
+              type: number
+              nullable: true
+            originalAmount:
+              type: number
+              example: 29.99
+          required: [checkoutId, totalAmount, expiresAt]
+      required: [success, checkoutId, checkout]
+
+    CheckoutVerifyRequest:
+      type: object
+      properties:
+        payloadAddress:
+          type: string
+          description: Stellar address the user intends to pay from
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+      required: [payloadAddress]
+
+    CheckoutVerifyResponse:
+      type: object
+      properties:
+        valid:
+          type: boolean
+          example: true
+        address:
+          type: string
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+      required: [valid, address]
+
+    CheckoutRefundRequest:
+      type: object
+      properties:
+        transactionId:
+          type: string
+          example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        refundAmount:
+          type: number
+          example: 29.99
+      required: [transactionId, refundAmount]
+
+    CheckoutRefundResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Refund processed successfully"
+        data:
+          type: object
+          properties:
+            _id:
+              type: string
+            materialId:
+              type: string
+            buyerAddress:
+              type: string
+            amount:
+              type: number
+            status:
+              type: string
+              example: "refunded"
+      required: [message, data]
+
+    PromoCodeVerifyRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          example: "STUDENT2024"
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+      required: [code]
+
+    PromoCodeVerifyResponse:
+      type: object
+      properties:
+        valid:
+          type: boolean
+          example: true
+        code:
+          type: string
+          example: "STUDENT2024"
+        discountPercent:
+          type: number
+          example: 20
+        discountLabel:
+          type: string
+          example: "Student Discount 2024"
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        maxUses:
+          type: integer
+          nullable: true
+          example: 100
+        usedCount:
+          type: integer
+          example: 42
+      required: [valid, code, discountPercent]
+
+    CheckoutEstimateResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        estimation:
+          type: object
+          properties:
+            taxAmount:
+              type: number
+              example: 1.50
+            taxRateBps:
+              type: integer
+              example: 500
+            totalAmount:
+              type: number
+              example: 31.49
+            geolocation:
+              type: string
+              example: "NG"
+      required: [success, estimation]
+
+    # ── Entitlements ────────────────────────────────────────────
+    Entitlement:
+      type: object
+      properties:
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+        grantedAt:
+          type: string
+          format: date-time
+      required: [materialId, grantedAt]
+
+    # ── Download ────────────────────────────────────────────────
+    DownloadResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+        fileUrl:
+          type: string
+          format: uri
+          description: Signed download URL
+        fileName:
+          type: string
+          example: "stellar-smart-contracts.pdf"
+        contentType:
+          type: string
+          example: "application/pdf"
+        source:
+          type: string
+          enum: [cache, chain, db]
+          example: "cache"
+      required: [ok, materialId, fileUrl]
+
+    # ── Profile ─────────────────────────────────────────────────
+    UserProfile:
+      type: object
+      properties:
+        _id:
+          type: string
+          example: "507f1f77bcf86cd799439011"
+        walletAddress:
+          type: string
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+        fullName:
+          type: string
+          example: "Jane Doe"
+        displayName:
+          type: string
+          example: "jane_doe"
+        email:
+          type: string
+          format: email
+          example: "jane@university.edu"
+        institution:
+          type: string
+          example: "University of Lagos"
+        country:
+          type: string
+          example: "Nigeria"
+        bio:
+          type: string
+          example: "Computer science professor and blockchain researcher"
+        avatarUrl:
+          type: string
+          format: uri
+          nullable: true
+        twitterUrl:
+          type: string
+          format: uri
+          nullable: true
+        githubUrl:
+          type: string
+          format: uri
+          nullable: true
+        websiteUrl:
+          type: string
+          format: uri
+          nullable: true
+        profileType:
+          type: string
+          enum: [creator, student, educator, institution]
+          example: "educator"
+        verifiedAt:
+          type: string
+          format: date-time
+          nullable: true
+        payoutWalletAddress:
+          type: string
+          nullable: true
+        preferredPayoutCurrency:
+          type: string
+          example: "USDC"
+        payoutNotes:
+          type: string
+          nullable: true
         createdAt:
           type: string
           format: date-time
@@ -208,22 +982,928 @@ components:
           type: string
           format: date-time
 
-    Entitlement:
+    ProfileUpdateInput:
+      type: object
+      properties:
+        fullName:
+          type: string
+          maxLength: 120
+        displayName:
+          type: string
+          maxLength: 80
+        bio:
+          type: string
+          maxLength: 1000
+        institution:
+          type: string
+          maxLength: 160
+        country:
+          type: string
+          maxLength: 80
+        avatarUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+        twitterUrl:
+          type: string
+          maxLength: 256
+        githubUrl:
+          type: string
+          maxLength: 256
+        websiteUrl:
+          type: string
+          maxLength: 256
+        payoutWalletAddress:
+          type: string
+        preferredPayoutCurrency:
+          type: string
+          maxLength: 12
+        payoutNotes:
+          type: string
+          maxLength: 1000
+
+    PayoutSettingsInput:
+      type: object
+      properties:
+        payoutWalletAddress:
+          type: string
+        preferredPayoutCurrency:
+          type: string
+          maxLength: 12
+        payoutNotes:
+          type: string
+          maxLength: 1000
+
+    # ── Collections ────────────────────────────────────────────
+    Collection:
+      type: object
+      properties:
+        _id:
+          type: string
+          example: "507f1f77bcf86cd799439011"
+        title:
+          type: string
+          example: "Stellar Development"
+        description:
+          type: string
+          example: "Curated resources for learning Stellar development"
+        creatorId:
+          type: string
+          example: "507f1f77bcf86cd799439010"
+        materialIds:
+          type: array
+          items:
+            type: string
+          example: ["507f1f77bcf86cd799439012", "507f1f77bcf86cd799439013"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [title, creatorId, materialIds]
+
+    CollectionInput:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: "Stellar Development"
+        description:
+          type: string
+          maxLength: 2000
+          example: "Curated resources for learning Stellar development"
+        materialIds:
+          type: array
+          items:
+            type: string
+          example: ["507f1f77bcf86cd799439012"]
+      required: [title]
+
+    # ── Creator ─────────────────────────────────────────────────
+    CreatorMaterialsResponse:
+      type: object
+      properties:
+        materials:
+          type: array
+          items:
+            $ref: "#/components/schemas/Material"
+        total:
+          type: integer
+          example: 42
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 10
+        totalPages:
+          type: integer
+          example: 5
+      required: [materials, total, page, limit, totalPages]
+
+    CreatorAnalyticsResponse:
+      type: object
+      properties:
+        totalRevenue:
+          type: number
+          example: 1250.75
+        totalSales:
+          type: integer
+          example: 47
+        monthlySales:
+          type: integer
+          example: 12
+        pendingCount:
+          type: integer
+          example: 2
+        indexingCount:
+          type: integer
+          example: 1
+        uploadCount:
+          type: integer
+          example: 15
+        publishedCount:
+          type: integer
+          example: 10
+        draftCount:
+          type: integer
+          example: 3
+        materialActivity:
+          type: integer
+          example: 89
+        learnerInterest:
+          type: integer
+          example: 234
+        savedCount:
+          type: integer
+          example: 56
+        completedOrders:
+          type: integer
+          example: 45
+        hasActivity:
+          type: boolean
+          example: true
+        chartData:
+          type: array
+          items:
+            type: object
+            properties:
+              day:
+                type: string
+                example: "Mon"
+              revenue:
+                type: number
+                example: 125.50
+              orders:
+                type: integer
+                example: 3
+              uploads:
+                type: integer
+                example: 1
+              interest:
+                type: integer
+                example: 12
+        topMaterials:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              sales:
+                type: integer
+              completedOrders:
+                type: integer
+              learnerInterest:
+                type: integer
+              activity:
+                type: integer
+              revenue:
+                type: string
+              visibility:
+                type: string
+              uploadedAt:
+                type: string
+        recentOrders:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              material:
+                type: string
+              buyer:
+                type: string
+              amount:
+                type: string
+              status:
+                type: string
+              date:
+                type: string
+        withdrawals:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+              amount:
+                type: string
+              status:
+                type: string
+                enum: [Success, Pending]
+        dateRange:
+          type: object
+          properties:
+            from:
+              type: string
+              format: date
+            to:
+              type: string
+              format: date
+
+    # ── Reviews ─────────────────────────────────────────────────
+    Review:
+      type: object
+      properties:
+        _id:
+          type: string
+        materialId:
+          type: string
+        reviewerAddress:
+          type: string
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 4
+        comment:
+          type: string
+          example: "Excellent material, very detailed!"
+        createdAt:
+          type: string
+          format: date-time
+      required: [materialId, reviewerAddress, rating]
+
+    ReviewPublishRequest:
       type: object
       properties:
         materialId:
           type: string
-        grantedAt:
+          example: "507f1f77bcf86cd799439012"
+        reviewerAddress:
+          type: string
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 4
+        comment:
+          type: string
+          maxLength: 2000
+          example: "Excellent material, very detailed!"
+      required: [materialId, reviewerAddress, rating]
+
+    ReviewReportRequest:
+      type: object
+      properties:
+        reviewId:
+          type: string
+          example: "507f1f77bcf86cd799439014"
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+        reason:
+          type: string
+          enum: [spam, abusive, false, inappropriate, other]
+          example: "spam"
+        additionalDetails:
+          type: string
+          maxLength: 2000
+      required: [reviewId, materialId, reason]
+
+    ReviewReportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        reportId:
+          type: string
+        message:
+          type: string
+          example: "Review reported. Our team will investigate."
+      required: [success, reportId, message]
+
+    # ── Progress ────────────────────────────────────────────────
+    ProgressRecord:
+      type: object
+      properties:
+        _id:
+          type: string
+        userId:
+          type: string
+        materialId:
+          type: string
+        completedAt:
           type: string
           format: date-time
+        material:
+          $ref: "#/components/schemas/Material"
+      required: [userId, materialId, completedAt]
+
+    ProgressCreateRequest:
+      type: object
+      properties:
+        materialId:
+          type: string
+          example: "507f1f77bcf86cd799439012"
+      required: [materialId]
+
+    ProgressCreateResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        userId:
+          type: string
+        materialId:
+          type: string
+        completedAt:
+          type: string
+          format: date-time
+      required: [success, userId, materialId, completedAt]
+
+    # ── Transaction History ─────────────────────────────────────
+    TransactionHistoryResponse:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+        hasMore:
+          type: boolean
+          example: true
+        totals:
+          type: object
+          properties:
+            purchases:
+              type: integer
+              example: 47
+        records:
+          type: array
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [purchase, payment, refund]
+              materialId:
+                type: string
+              amount:
+                type: string
+              asset:
+                type: string
+              status:
+                type: string
+              txHash:
+                type: string
+              createdAt:
+                type: string
+                format: date-time
+      required: [page, limit, hasMore, records]
+
+    # ── Health ──────────────────────────────────────────────────
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [alive]
+          example: "alive"
+        timestamp:
+          type: string
+          format: date-time
+      required: [status, timestamp]
+
+    # ── Admin ───────────────────────────────────────────────────
+    AdminRefundApproveRequest:
+      type: object
+      properties:
+        refundId:
+          type: string
+          example: "507f1f77bcf86cd799439015"
+      required: [refundId]
+
+    AdminRefundApproveResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        transactionHash:
+          type: string
+      required: [success, transactionHash]
+
+    AdminUserSuspendRequest:
+      type: object
+      properties:
+        userId:
+          type: string
+          example: "507f1f77bcf86cd799439010"
+        action:
+          type: string
+          enum: [suspend, reactivate]
+          example: "suspend"
+        reason:
+          type: string
+          minLength: 1
+          example: "Violation of terms of service"
+      required: [userId, action]
+
+    AdminUserSuspendResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        status:
+          type: string
+          enum: [suspended, active]
+        emailSent:
+          type: boolean
+          example: true
+      required: [success, status, emailSent]
+
+    AdminVerificationActionRequest:
+      type: object
+      properties:
+        applicationId:
+          type: string
+          example: "507f1f77bcf86cd799439016"
+        action:
+          type: string
+          enum: [approve, reject]
+          example: "approve"
+      required: [applicationId, action]
+
+    AdminVerificationActionResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        status:
+          type: string
+          enum: [approved, rejected]
+      required: [success, status]
+
+    AdminDisputeUpdateRequest:
+      type: object
+      properties:
+        disputeId:
+          type: string
+          example: "507f1f77bcf86cd799439017"
+        status:
+          type: string
+          example: "resolved"
+        resolution:
+          type: string
+          example: "Refund issued"
+      required: [disputeId, status]
+
+    AdminDisputesListResponse:
+      type: object
+      properties:
+        disputes:
+          type: array
+          items:
+            type: object
+            properties:
+              _id:
+                type: string
+              materialId:
+                type: string
+              buyerAddress:
+                type: string
+              reason:
+                type: string
+              status:
+                type: string
+              createdAt:
+                type: string
+                format: date-time
+      required: [disputes]
+
+    # ── Verification ────────────────────────────────────────────
+    StudentVerificationRequest:
+      type: object
+      properties:
+        walletAddress:
+          type: string
+        fullName:
+          type: string
+          example: "Jane Doe"
+        email:
+          type: string
+          format: email
+        institution:
+          type: string
+          example: "University of Lagos"
+        studentId:
+          type: string
+          example: "STU-2024-001"
+        expectedGraduation:
+          type: string
+          example: "2026-06"
+      required: [walletAddress, fullName, email, institution, studentId]
+
+    StudentVerificationResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        verificationId:
+          type: string
+        message:
+          type: string
+          example: "Verification application submitted successfully"
+        status:
+          type: string
+          enum: [pending]
+      required: [success, verificationId, message, status]
+
+    StudentVerificationStatusResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        verified:
+          type: boolean
+          example: false
+        status:
+          type: string
+          enum: [not_applied, pending, approved, rejected]
+          example: "pending"
+        verification:
+          type: object
+          nullable: true
+      required: [success, verified, status]
+
+    # ── Subjects ────────────────────────────────────────────────
+    Subject:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "blockchain"
+        name:
+          type: string
+          example: "Blockchain"
+        categoryId:
+          type: string
+          example: "computer-science"
+      required: [id, name, categoryId]
+
+    # ── Workflows ───────────────────────────────────────────────
+    WorkflowStatus:
+      type: object
+      properties:
+        _id:
+          type: string
+        type:
+          type: string
+          enum: [material_registration, purchase]
+        userAddress:
+          type: string
+        state:
+          type: string
+          enum: [pending, submitted, confirmed, failed, needs_reconciliation]
+        txHash:
+          type: string
+          nullable: true
+        retries:
+          type: integer
+          example: 0
+        metadata:
+          type: object
+        schemaVersion:
+          type: integer
+          example: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [type, userAddress, state]
+
+    # ── Saved Materials ─────────────────────────────────────────
+    SavedMaterial:
+      type: object
+      properties:
+        _id:
+          type: string
+        userId:
+          type: string
+        materialId:
+          type: string
+        material:
+          $ref: "#/components/schemas/Material"
+        savedAt:
+          type: string
+          format: date-time
+
+    # ── Indexer ─────────────────────────────────────────────────
+    IndexerStatus:
+      type: object
+      properties:
+        lastProcessedLedger:
+          type: integer
+          example: 48572931
+        lastProcessedAt:
+          type: string
+          format: date-time
+        pendingTransactions:
+          type: integer
+          example: 3
+        status:
+          type: string
+          enum: [running, paused, error]
+          example: "running"
+      required: [lastProcessedLedger, status]
+
+  parameters:
+    CursorParam:
+      name: cursor
+      in: query
+      description: Opaque pagination cursor (MongoDB ObjectId of last item)
+      schema:
+        type: string
+        example: "507f1f77bcf86cd799439011"
+
+    LimitParam:
+      name: limit
+      in: query
+      description: Maximum number of items to return
+      schema:
+        type: integer
+        default: 20
+        minimum: 1
+        maximum: 100
+        example: 20
+
+    PageParam:
+      name: page
+      in: query
+      description: Page number (1-indexed)
+      schema:
+        type: integer
+        default: 1
+        minimum: 1
+        example: 1
+
+    PageSizeParam:
+      name: pageSize
+      in: query
+      description: Items per page
+      schema:
+        type: integer
+        default: 12
+        minimum: 1
+        maximum: 50
+        example: 12
+
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      schema:
+        type: string
+        format: uuid
+      description: UUID v4 for idempotent request deduplication
+      required: false
+
+  responses:
+    ProblemResponse:
+      description: RFC 7807 problem detail
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    Unauthorized:
+      description: Not authenticated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          example:
+            type: "https://api.eduvault.app/problems/unauthorized"
+            title: "Unauthorized"
+            status: 401
+            detail: "Authentication required"
+            code: "AUTH_REQUIRED"
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+          example:
+            type: "https://api.eduvault.app/problems/rate-limited"
+            title: "Too Many Requests"
+            status: 429
+            detail: "Rate limit exceeded. Retry after 30 seconds."
+            code: "RATE_LIMITED"
+    Conflict:
+      description: Resource conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetail"
 
 security:
   - cookieAuth: []
 
 paths:
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
+  # Health
+  # ==========================================================================
+  /api/health:
+    get:
+      summary: Service liveness check
+      description: Returns a simple `{ status: "alive" }` response. No authentication required. No database dependency.
+      operationId: healthCheck
+      tags: [Health]
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: "alive"
+                timestamp: "2024-06-15T10:30:00.000Z"
+
+  # ==========================================================================
+  # Auth
+  # ==========================================================================
+  /api/auth/challenge:
+    get:
+      summary: Issue a Stellar authentication challenge
+      description: |
+        Returns a nonce and signed message that the client must sign with their
+        Stellar wallet to prove ownership of the address.
+      operationId: issueAuthChallenge
+      tags: [Auth]
+      security: []
+      parameters:
+        - name: address
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+          description: Stellar public key
+      responses:
+        "200":
+          description: Challenge issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthChallengeResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/auth/verify:
+    post:
+      summary: Verify signed challenge and create session
+      description: |
+        Verifies the signed Stellar transaction and, on success, sets
+        `auth_token` (15 min) and `refresh_token` (7 day) httpOnly cookies.
+      operationId: verifyAuthChallenge
+      tags: [Auth]
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthVerifyRequest"
+      responses:
+        "200":
+          description: Authenticated successfully — cookies set
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              description: "auth_token and refresh_token httpOnly cookies"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthVerifyResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          description: Challenge verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+              example:
+                type: "https://api.eduvault.app/problems/unauthorized"
+                title: "Unauthorized"
+                status: 401
+                detail: "Invalid signature or nonce"
+                code: "CHALLENGE_FAILED"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/auth/refresh:
+    post:
+      summary: Rotate authentication tokens
+      description: |
+        Reads the `refresh_token` cookie and issues new `auth_token` and
+        `refresh_token` cookies. The old refresh token is invalidated.
+      operationId: refreshAuthToken
+      tags: [Auth]
+      security: []
+      responses:
+        "200":
+          description: Tokens rotated
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        "401":
+          description: Invalid or expired refresh token
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/auth/logout:
+    post:
+      summary: Destroy session
+      description: |
+        Clears the `auth_token` cookie and invalidates all refresh tokens
+        for the authenticated user.
+      operationId: logout
+      tags: [Auth]
+      responses:
+        "200":
+          description: Logged out successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+              example:
+                success: true
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ==========================================================================
   # Materials
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   /api/materials:
     get:
       summary: List the authenticated user's materials
@@ -231,7 +1911,7 @@ paths:
       tags: [Materials]
       responses:
         "200":
-          description: Array of material documents
+          description: Array of material documents (sensitive fields stripped)
           content:
             application/json:
               schema:
@@ -239,22 +1919,16 @@ paths:
                 items:
                   $ref: "#/components/schemas/Material"
         "401":
-          description: Not authenticated
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/Unauthorized"
         "429":
-          description: Rate limited
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/RateLimited"
 
     post:
       summary: Create a new material listing
       operationId: createMaterial
       tags: [Materials]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
         required: true
         content:
@@ -267,43 +1941,64 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Material"
-        "400":
-          description: Validation error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/MaterialId"
+        "422":
+          $ref: "#/components/responses/ProblemResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
 
-  /api/materials/import:
-    post:
-      summary: Validate or import structured material records
-      operationId: importMaterials
+    put:
+      summary: Update an existing material
+      operationId: updateMaterial
       tags: [Materials]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "507f1f77bcf86cd799439011"
+          description: MongoDB ObjectId of the material to update
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                format:
-                  type: string
-                  enum: [json, csv]
-                dryRun:
-                  type: boolean
-                records:
-                  type: array
-                  items:
-                    $ref: "#/components/schemas/MaterialImportRecord"
-                items:
-                  type: array
-                  items:
-                    $ref: "#/components/schemas/MaterialImportRecord"
+              $ref: "#/components/schemas/MaterialUpdateInput"
+      responses:
+        "200":
+          description: Material updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Material"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/materials/import:
+    post:
+      summary: Validate or import structured material records in bulk
+      operationId: importMaterials
+      tags: [Materials]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MaterialImportRequest"
       responses:
         "200":
           description: Validation results for a dry run
@@ -318,18 +2013,21 @@ paths:
               schema:
                 $ref: "#/components/schemas/MaterialImportResponse"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          $ref: "#/components/responses/ProblemResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
 
-  # ---------------------------------------------------------------------------
-  # Market materials (public browse)
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
+  # Market / Browse
+  # ==========================================================================
   /api/market-materials:
     get:
       summary: Browse publicly listed materials
+      description: |
+        Public endpoint. Returns paginated, sanitized materials visible to
+        unauthenticated users.
       operationId: browseMarketMaterials
       tags: [Market]
       security: []
@@ -338,18 +2036,32 @@ paths:
           in: query
           schema:
             type: string
-        - name: cursor
+          example: "computer-science"
+        - name: subject
           in: query
-          description: Pagination cursor (MongoDB ObjectId of the last seen item)
           schema:
             type: string
-        - name: limit
+          example: "blockchain"
+        - name: level
           in: query
           schema:
-            type: integer
-            default: 20
-            minimum: 1
-            maximum: 100
+            type: string
+          example: "advanced"
+        - name: search
+          in: query
+          schema:
+            type: string
+          description: Full-text search query
+          example: "stellar smart contracts"
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, popular, price_asc, price_desc]
+            default: newest
+          example: "newest"
+        - $ref: "#/components/parameters/CursorParam"
+        - $ref: "#/components/parameters/LimitParam"
       responses:
         "200":
           description: Paginated list of materials
@@ -361,19 +2073,34 @@ paths:
                   items:
                     type: array
                     items:
-                      $ref: "#/components/schemas/Material"
+                      $ref: "#/components/schemas/MarketMaterial"
                   nextCursor:
                     type: string
                     nullable: true
+                  limit:
+                    type: integer
+              example:
+                items:
+                  - _id: "507f1f77bcf86cd799439011"
+                    title: "Introduction to Stellar Smart Contracts"
+                    price: 29.99
+                    category: "computer-science"
+                    subject: "blockchain"
+                    level: "advanced"
+                    createdAt: "2024-06-01T10:00:00.000Z"
+                nextCursor: "507f1f77bcf86cd799439012"
+                limit: 20
 
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   # Upload
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   /api/upload:
     post:
-      summary: Upload a material file to Pinata / IPFS
+      summary: Upload a material file to IPFS via Pinata
       operationId: uploadMaterialFile
       tags: [Upload]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
         required: true
         content:
@@ -384,33 +2111,33 @@ paths:
                 file:
                   type: string
                   format: binary
+                  description: File to upload (PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, ZIP; max 10MB)
               required: [file]
       responses:
         "200":
-          description: Upload successful — returns the IPFS / gateway URL
+          description: Upload successful
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  url:
-                    type: string
-                    format: uri
-                  cid:
-                    type: string
+                $ref: "#/components/schemas/UploadResponse"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          $ref: "#/components/responses/ProblemResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   # Purchase
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   /api/purchase:
     get:
-      summary: List the authenticated user's purchases
+      summary: List the authenticated user's purchase history
       operationId: listPurchases
       tags: [Purchase]
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
       responses:
         "200":
           description: Purchase history
@@ -427,20 +2154,14 @@ paths:
       summary: Record a material purchase after on-chain payment
       operationId: recordPurchase
       tags: [Purchase]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                materialId:
-                  type: string
-                signedXdr:
-                  type: string
-                email:
-                  type: string
-              required: [materialId]
+              $ref: "#/components/schemas/PurchaseRequest"
       responses:
         "201":
           description: Purchase recorded
@@ -449,64 +2170,176 @@ paths:
               schema:
                 $ref: "#/components/schemas/Purchase"
         "200":
-          description: Existing purchase returned when the buyer already owns the material
+          description: Existing purchase (already owned)
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/Purchase"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          $ref: "#/components/responses/ProblemResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  /api/transactions/history:
+  # ==========================================================================
+  # Checkout
+  # ==========================================================================
+  /api/checkout/initiate:
     get:
-      summary: Aggregate account purchase and Stellar transaction history
-      operationId: listTransactionHistory
-      tags: [Purchase]
+      summary: Estimate checkout amount (tax preview)
+      operationId: estimateCheckout
+      tags: [Checkout]
+      security: []
       parameters:
-        - name: page
+        - name: amount
+          in: query
+          required: true
+          schema:
+            type: number
+            exclusiveMinimum: 0
+          example: 29.99
+        - name: asset
+          in: query
+          required: true
+          schema:
+            type: string
+          example: "USDC"
+        - name: buyerIp
           in: query
           schema:
-            type: integer
-            default: 1
-            minimum: 1
-        - name: limit
+            type: string
+          example: "203.0.113.42"
+        - name: buyerCountry
           in: query
           schema:
-            type: integer
-            default: 20
-            minimum: 1
-            maximum: 100
+            type: string
+          example: "NG"
       responses:
         "200":
-          description: Paginated merged history from MongoDB and Horizon
+          description: Tax estimation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutEstimateResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      summary: Initiate a checkout session
+      operationId: initiateCheckout
+      tags: [Checkout]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutInitiateRequest"
+      responses:
+        "201":
+          description: Checkout session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutInitiateResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/checkout/verify:
+    post:
+      summary: Verify a Stellar payload address for checkout
+      operationId: verifyCheckoutAddress
+      tags: [Checkout]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutVerifyRequest"
+      responses:
+        "200":
+          description: Address verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutVerifyResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Address mismatch — session may be cleared
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  page:
-                    type: integer
-                  limit:
-                    type: integer
-                  hasMore:
+                  error:
+                    type: string
+                  clearSession:
                     type: boolean
-                  totals:
-                    type: object
-                    properties:
-                      purchases:
-                        type: integer
-                  records:
-                    type: array
-                    items:
-                      type: object
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+                    example: true
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
-  # ---------------------------------------------------------------------------
+  /api/checkout/refund:
+    post:
+      summary: Process a purchase refund
+      operationId: processRefund
+      tags: [Checkout]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRefundRequest"
+      responses:
+        "200":
+          description: Refund processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckoutRefundResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/checkout/verify-promo:
+    post:
+      summary: Verify a promo/discount code
+      operationId: verifyPromoCode
+      tags: [Checkout]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromoCodeVerifyRequest"
+      responses:
+        "200":
+          description: Promo code verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromoCodeVerifyResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ==========================================================================
   # Entitlements
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
   /api/entitlements:
     get:
       summary: List materials the authenticated user is entitled to download
@@ -524,9 +2357,61 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  # ---------------------------------------------------------------------------
-  # User profile
-  # ---------------------------------------------------------------------------
+  # ==========================================================================
+  # Download
+  # ==========================================================================
+  /api/download:
+    get:
+      summary: Get a signed download URL for a purchased material
+      description: |
+        Requires the material ID and buyer's Stellar address as query
+        parameters. The entitlement is verified against cache, database,
+        and on-chain state.
+      operationId: getDownloadUrl
+      tags: [Download]
+      security: []
+      parameters:
+        - name: materialId
+          in: query
+          required: true
+          schema:
+            type: string
+          example: "507f1f77bcf86cd799439012"
+        - name: buyerAddress
+          in: query
+          required: true
+          schema:
+            type: string
+          example: "GCVNDYJYHSVW2KXHXY7P7Z3Q2H2C3OZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5QZ5Q"
+      responses:
+        "200":
+          description: Download URL (private, max-age 60 seconds)
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: "private, max-age=60"
+            X-Entitlement-Source:
+              schema:
+                type: string
+                enum: [cache, chain, db]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "403":
+          description: Not entitled to download this material
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/ProblemResponse"
+
+  # ==========================================================================
+  # Profile
+  # ==========================================================================
   /api/profile:
     get:
       summary: Get the authenticated user's profile
@@ -546,35 +2431,14 @@ paths:
       summary: Update the authenticated user's profile
       operationId: updateProfile
       tags: [Profile]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                displayName:
-                  type: string
-                  maxLength: 80
-                bio:
-                  type: string
-                  maxLength: 500
-                institution:
-                  type: string
-                country:
-                  type: string
-                twitterUrl:
-                  type: string
-                githubUrl:
-                  type: string
-                websiteUrl:
-                  type: string
-                payoutWalletAddress:
-                  type: string
-                preferredPayoutCurrency:
-                  type: string
-                payoutNotes:
-                  type: string
+              $ref: "#/components/schemas/ProfileUpdateInput"
       responses:
         "200":
           description: Updated profile
@@ -583,26 +2447,682 @@ paths:
               schema:
                 $ref: "#/components/schemas/UserProfile"
         "400":
-          $ref: "#/components/responses/BadRequest"
+          $ref: "#/components/responses/ProblemResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  responses:
-    Unauthorized:
-      description: Not authenticated
-      content:
-        application/json:
+  # ==========================================================================
+  # Collections
+  # ==========================================================================
+  /api/collections:
+    get:
+      summary: List all public collections
+      operationId: listCollections
+      tags: [Collections]
+      security: []
+      responses:
+        "200":
+          description: List of collections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Collection"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+    post:
+      summary: Create a new collection
+      operationId: createCollection
+      tags: [Collections]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectionInput"
+      responses:
+        "201":
+          description: Collection created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Creator Dashboard
+  # ==========================================================================
+  /api/creator/materials:
+    get:
+      summary: List creator's own materials (paginated)
+      operationId: listCreatorMaterials
+      tags: [Creator]
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/PageSizeParam"
+      responses:
+        "200":
+          description: Paginated creator materials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatorMaterialsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/creator/analytics:
+    get:
+      summary: Get creator dashboard analytics
+      operationId: getCreatorAnalytics
+      tags: [Creator]
+      parameters:
+        - name: from
+          in: query
           schema:
-            $ref: "#/components/schemas/Error"
-    BadRequest:
-      description: Validation error
-      content:
-        application/json:
+            type: string
+            format: date
+          example: "2024-05-15"
+        - name: to
+          in: query
           schema:
-            $ref: "#/components/schemas/Error"
-    RateLimited:
-      description: Too many requests
-      content:
-        application/json:
+            type: string
+            format: date
+          example: "2024-06-15"
+      responses:
+        "200":
+          description: Analytics dashboard data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatorAnalyticsResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/creator/analytics/export:
+    get:
+      summary: Export creator analytics as CSV
+      operationId: exportCreatorAnalytics
+      tags: [Creator]
+      responses:
+        "200":
+          description: CSV file download
+          headers:
+            Content-Type:
+              schema:
+                type: string
+                enum: [text/csv]
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+                description: "CSV with columns: Date, Item ID, Buyer Wallet, Price, Paid Asset, Status"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ==========================================================================
+  # Reviews
+  # ==========================================================================
+  /api/reviews/publish:
+    post:
+      summary: Publish a review for a material
+      operationId: publishReview
+      tags: [Reviews]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewPublishRequest"
+      responses:
+        "201":
+          description: Review published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Review"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/reviews/report:
+    get:
+      summary: List reported reviews for the authenticated user
+      operationId: listReviewReports
+      tags: [Reviews]
+      responses:
+        "200":
+          description: List of review reports
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  reports:
+                    type: array
+                    items:
+                      type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      summary: Report a review
+      operationId: reportReview
+      tags: [Reviews]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewReportRequest"
+      responses:
+        "201":
+          description: Review reported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReviewReportResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Progress
+  # ==========================================================================
+  /api/progress:
+    get:
+      summary: List learning progress for the authenticated user
+      operationId: listProgress
+      tags: [Progress]
+      responses:
+        "200":
+          description: List of progress records with material details
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProgressRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+    post:
+      summary: Mark a material as completed
+      operationId: markProgress
+      tags: [Progress]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProgressCreateRequest"
+      responses:
+        "200":
+          description: Progress recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProgressCreateResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Transactions
+  # ==========================================================================
+  /api/transactions/history:
+    get:
+      summary: Aggregate account purchase and Stellar transaction history
+      operationId: listTransactionHistory
+      tags: [Purchase]
+      parameters:
+        - $ref: "#/components/parameters/PageParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: Paginated merged history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionHistoryResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ==========================================================================
+  # Saved Materials
+  # ==========================================================================
+  /api/saved-materials:
+    get:
+      summary: List the authenticated user's saved/bookmarked materials
+      operationId: listSavedMaterials
+      tags: [Saved Materials]
+      responses:
+        "200":
+          description: List of saved materials with material details
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SavedMaterial"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+    post:
+      summary: Save/bookmark a material
+      operationId: saveMaterial
+      tags: [Saved Materials]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                materialId:
+                  type: string
+              required: [materialId]
+      responses:
+        "201":
+          description: Material saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Purchased Materials
+  # ==========================================================================
+  /api/purchased-materials:
+    get:
+      summary: List materials the user has purchased
+      operationId: listPurchasedMaterials
+      tags: [Purchased Materials]
+      responses:
+        "200":
+          description: List of purchased materials
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    purchase:
+                      $ref: "#/components/schemas/Purchase"
+                    material:
+                      $ref: "#/components/schemas/Material"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Subjects (Taxonomy)
+  # ==========================================================================
+  /api/subjects:
+    get:
+      summary: List all available subjects and categories
+      operationId: listSubjects
+      tags: [Subjects]
+      security: []
+      responses:
+        "200":
+          description: Subject taxonomy
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Subject"
+
+  # ==========================================================================
+  # Workflows
+  # ==========================================================================
+  /api/workflows:
+    get:
+      summary: List blockchain workflow statuses for the authenticated user
+      operationId: listWorkflows
+      tags: [Workflows]
+      responses:
+        "200":
+          description: List of workflow records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkflowStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ==========================================================================
+  # Verification
+  # ==========================================================================
+  /api/verification/student:
+    get:
+      summary: Get student verification status
+      operationId: getStudentVerificationStatus
+      tags: [Verification]
+      responses:
+        "200":
+          description: Verification status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StudentVerificationStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    post:
+      summary: Submit a student verification application
+      operationId: submitStudentVerification
+      tags: [Verification]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/StudentVerificationRequest"
+                - type: object
+                  properties:
+                    document:
+                      type: string
+                      format: binary
+                      description: "Student ID document (JPG, PNG, PDF; max 5MB)"
+                  required: [document]
+      responses:
+        "201":
+          description: Application submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StudentVerificationResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ==========================================================================
+  # Ready (Material Status)
+  # ==========================================================================
+  /api/ready:
+    get:
+      summary: Check if a material is ready (indexed on-chain)
+      operationId: checkMaterialReady
+      tags: [Materials]
+      parameters:
+        - name: materialId
+          in: query
+          required: true
           schema:
-            $ref: "#/components/schemas/Error"
+            type: string
+      responses:
+        "200":
+          description: Ready status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready:
+                    type: boolean
+                  tokenId:
+                    type: string
+                    nullable: true
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+
+  # ==========================================================================
+  # Indexer
+  # ==========================================================================
+  /api/indexer:
+    get:
+      summary: Get on-chain indexer status
+      operationId: getIndexerStatus
+      tags: [Indexer]
+      security: []
+      responses:
+        "200":
+          description: Indexer status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IndexerStatus"
+
+  # ==========================================================================
+  # Metrics
+  # ==========================================================================
+  /api/metrics:
+    get:
+      summary: Expose Prometheus metrics
+      operationId: getMetrics
+      tags: [Health]
+      security: []
+      responses:
+        "200":
+          description: Prometheus metrics in text format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # ==========================================================================
+  # Admin
+  # ==========================================================================
+  /api/admin/refunds/approve:
+    post:
+      summary: Approve a refund request (admin only)
+      operationId: adminApproveRefund
+      tags: [Admin]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminRefundApproveRequest"
+      responses:
+        "200":
+          description: Refund approved and processed on-chain
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminRefundApproveResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/users/suspend:
+    post:
+      summary: Suspend or reactivate a user (admin only)
+      operationId: adminUserSuspend
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminUserSuspendRequest"
+      responses:
+        "200":
+          description: User status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserSuspendResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/verification:
+    get:
+      summary: List pending verification applications (admin only)
+      operationId: adminListVerifications
+      tags: [Admin]
+      responses:
+        "200":
+          description: List of pending applications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applications:
+                    type: array
+                    items:
+                      type: object
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    post:
+      summary: Approve or reject a verification application (admin only)
+      operationId: adminProcessVerification
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminVerificationActionRequest"
+      responses:
+        "200":
+          description: Application processed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminVerificationActionResponse"
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/disputes:
+    get:
+      summary: List disputes (admin only)
+      operationId: adminListDisputes
+      tags: [Admin]
+      responses:
+        "200":
+          description: List of disputes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminDisputesListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+    patch:
+      summary: Update a dispute status (admin only)
+      operationId: adminUpdateDispute
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminDisputeUpdateRequest"
+      responses:
+        "200":
+          description: Dispute updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum: [true]
+        "400":
+          $ref: "#/components/responses/ProblemResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
