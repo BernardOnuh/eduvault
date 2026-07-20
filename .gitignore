@@ -28,6 +28,11 @@
 .DS_Store
 *.pem
 
+# Only npm is allowed — no other package managers
+pnpm-lock.yaml
+bun.lock
+yarn.lock
+
 # debug
 npm-debug.log*
 yarn-debug.log*

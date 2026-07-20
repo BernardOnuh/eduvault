@@ -19,13 +19,15 @@ on:
       - "package-lock.json"
       - ".github/workflows/contracts.yml"
 
+permissions: read-all
+
 jobs:
   soroban:
     name: Soroban Contract Checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Detect Soroban project
         id: detect_soroban
@@ -41,13 +43,13 @@ jobs:
 
       - name: Setup Rust
         if: steps.detect_soroban.outputs.present == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           targets: wasm32v1-none
 
       - name: Cache Rust artifacts
         if: steps.detect_soroban.outputs.present == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           workspaces: |
             soroban -> soroban/target
@@ -72,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       - name: Detect Solidity sources
         id: detect_solidity
@@ -86,9 +88,13 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify package manager (npm only)
+        if: steps.detect_solidity.outputs.present == 'true'
+        run: node scripts/verify-package-manager.mjs
+
       - name: Setup Node.js
         if: steps.detect_solidity.outputs.present == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
@@ -96,7 +102,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.detect_solidity.outputs.present == 'true'
-        run: npm install
+        run: npm ci
 
       - name: Detect Solidity toolchains
         id: detect_toolchains
@@ -142,7 +148,7 @@ jobs:
 
       - name: Setup Foundry
         if: steps.detect_solidity.outputs.present == 'true' && steps.detect_toolchains.outputs.foundry == 'true'
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@b00af27efadbc7b4ca8b82abbd903b17cc874d2a # v1
 
       - name: Run Foundry tests
         if: steps.detect_solidity.outputs.present == 'true' && steps.detect_toolchains.outputs.foundry == 'true'
